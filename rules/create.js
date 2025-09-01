@@ -1,6 +1,8 @@
 const config = require('../config');
 const logger = require('../utils/logger');
-const { GraphApiClient } = require('../utils/graph-api');
+const { rules: rulesApi } = require('../utils/graph-api-adapter');
+const { listUsers } = require('../auth/token-manager');
+const auth = require('../auth/index');
 
 /**
  * Create a new mail rule
@@ -8,35 +10,74 @@ const { GraphApiClient } = require('../utils/graph-api');
  * @returns {Promise<Object>} - Creation result
  */
 async function createRuleHandler(params = {}) {
-  const userId = params.userId || 'default';
+  let userId = params.userId;
+  if (!userId) {
+    const users = await listUsers();
+    if (users.length === 0) {
+      return {
+        content: [{
+          type: "text",
+          text: JSON.stringify({
+            status: 'error',
+            message: 'No authenticated users found. Please authenticate first.'
+          })
+        }]
+      };
+    }
+    userId = users.length === 1 ? users[0] : params.userId;
+    if (!userId) {
+      return {
+        content: [{
+          type: "text",
+          text: JSON.stringify({
+            status: 'error',
+            message: 'Multiple users found. Please specify userId parameter.'
+          })
+        }]
+      };
+    }
+  }
   
   if (!params.displayName) {
     return {
-      status: 'error',
-      message: 'Rule display name is required'
+      content: [{
+        type: "text",
+        text: JSON.stringify({
+          status: 'error',
+          message: 'Rule display name is required'
+        })
+      }]
     };
   }
   
   // Validate that at least one condition is provided
   if (!params.conditions || Object.keys(params.conditions).length === 0) {
     return {
-      status: 'error',
-      message: 'At least one condition is required for the rule'
+      content: [{
+        type: "text",
+        text: JSON.stringify({
+          status: 'error',
+          message: 'At least one condition is required for the rule'
+        })
+      }]
     };
   }
   
   // Validate that at least one action is provided
   if (!params.actions || Object.keys(params.actions).length === 0) {
     return {
-      status: 'error',
-      message: 'At least one action is required for the rule'
+      content: [{
+        type: "text",
+        text: JSON.stringify({
+          status: 'error',
+          message: 'At least one action is required for the rule'
+        })
+      }]
     };
   }
   
   try {
     logger.info(`Creating mail rule "${params.displayName}" for user ${userId}`);
-    
-    const graphClient = new GraphApiClient(userId);
     
     // Format conditions object
     const conditions = formatRuleConditions(params.conditions);
@@ -53,21 +94,31 @@ async function createRuleHandler(params = {}) {
       actions
     };
     
-    // Create the rule
-    const rule = await graphClient.post('/me/mailFolders/inbox/messageRules', ruleData);
+    // Create the rule using rulesApi
+    const rule = await rulesApi.createRule(userId, ruleData);
     
     return {
-      status: 'success',
-      message: 'Rule created successfully',
-      ruleId: rule.id,
-      displayName: rule.displayName
+      content: [{
+        type: "text",
+        text: JSON.stringify({
+          status: 'success',
+          message: 'Rule created successfully',
+          ruleId: rule.id,
+          displayName: rule.displayName
+        })
+      }]
     };
   } catch (error) {
     logger.error(`Error creating mail rule: ${error.message}`);
     
     return {
-      status: 'error',
-      message: `Failed to create mail rule: ${error.message}`
+      content: [{
+        type: "text",
+        text: JSON.stringify({
+          status: 'error',
+          message: `Failed to create mail rule: ${error.message}`
+        })
+      }]
     };
   }
 }
@@ -78,20 +129,49 @@ async function createRuleHandler(params = {}) {
  * @returns {Promise<Object>} - Update result
  */
 async function updateRuleHandler(params = {}) {
-  const userId = params.userId || 'default';
+  let userId = params.userId;
+  if (!userId) {
+    const users = await listUsers();
+    if (users.length === 0) {
+      return {
+        content: [{
+          type: "text",
+          text: JSON.stringify({
+            status: 'error',
+            message: 'No authenticated users found. Please authenticate first.'
+          })
+        }]
+      };
+    }
+    userId = users.length === 1 ? users[0] : params.userId;
+    if (!userId) {
+      return {
+        content: [{
+          type: "text",
+          text: JSON.stringify({
+            status: 'error',
+            message: 'Multiple users found. Please specify userId parameter.'
+          })
+        }]
+      };
+    }
+  }
   const ruleId = params.ruleId;
   
   if (!ruleId) {
     return {
-      status: 'error',
-      message: 'Rule ID is required'
+      content: [{
+        type: "text",
+        text: JSON.stringify({
+          status: 'error',
+          message: 'Rule ID is required'
+        })
+      }]
     };
   }
   
   try {
     logger.info(`Updating mail rule ${ruleId} for user ${userId}`);
-    
-    const graphClient = new GraphApiClient(userId);
     
     // Prepare update data
     const updateData = {};
@@ -116,59 +196,30 @@ async function updateRuleHandler(params = {}) {
       updateData.actions = formatRuleActions(params.actions);
     }
     
-    // Update the rule
-    await graphClient.patch(`/me/mailFolders/inbox/messageRules/${ruleId}`, updateData);
+    // Update the rule using rulesApi
+    await rulesApi.updateRule(userId, ruleId, updateData);
     
     return {
-      status: 'success',
-      message: 'Rule updated successfully',
-      ruleId
+      content: [{
+        type: "text",
+        text: JSON.stringify({
+          status: 'success',
+          message: 'Rule updated successfully',
+          ruleId
+        })
+      }]
     };
   } catch (error) {
     logger.error(`Error updating mail rule: ${error.message}`);
     
     return {
-      status: 'error',
-      message: `Failed to update mail rule: ${error.message}`
-    };
-  }
-}
-
-/**
- * Delete a mail rule
- * @param {Object} params - Tool parameters
- * @returns {Promise<Object>} - Deletion result
- */
-async function deleteRuleHandler(params = {}) {
-  const userId = params.userId || 'default';
-  const ruleId = params.ruleId;
-  
-  if (!ruleId) {
-    return {
-      status: 'error',
-      message: 'Rule ID is required'
-    };
-  }
-  
-  try {
-    logger.info(`Deleting mail rule ${ruleId} for user ${userId}`);
-    
-    const graphClient = new GraphApiClient(userId);
-    
-    // Delete the rule
-    await graphClient.delete(`/me/mailFolders/inbox/messageRules/${ruleId}`);
-    
-    return {
-      status: 'success',
-      message: 'Rule deleted successfully',
-      ruleId
-    };
-  } catch (error) {
-    logger.error(`Error deleting mail rule: ${error.message}`);
-    
-    return {
-      status: 'error',
-      message: `Failed to delete mail rule: ${error.message}`
+      content: [{
+        type: "text",
+        text: JSON.stringify({
+          status: 'error',
+          message: `Failed to update mail rule: ${error.message}`
+        })
+      }]
     };
   }
 }
@@ -429,6 +480,5 @@ function formatEmailAddresses(addresses) {
 
 module.exports = {
   createRuleHandler,
-  updateRuleHandler,
-  deleteRuleHandler
+  updateRuleHandler
 };

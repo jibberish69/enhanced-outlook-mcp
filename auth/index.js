@@ -2,64 +2,116 @@ const {
   authenticateHandler,
   checkAuthStatusHandler,
   revokeAuthenticationHandler,
-  listAuthenticatedUsersHandler
-} = require('./tools');
+  getGraphClientForMCP
+} = require('./tools-api');
 
-// Authentication tool definitions
-const authTools = [
-  {
-    name: 'authenticate',
-    description: 'Authenticate with Microsoft Outlook using OAuth',
-    parameters: {
-      type: 'object',
-      properties: {
-        userId: {
-          type: 'string',
-          description: 'User identifier for multi-user support (optional)'
-        },
-        scopes: {
-          type: 'array',
-          items: {
-            type: 'string'
-          },
-          description: 'OAuth scopes to request (optional, defaults to configured scopes)'
-        }
+const {
+  AuthService,
+  getAuthService
+} = require('./auth-service');
+
+const logger = require('../utils/logger');
+
+/**
+ * Enhanced Outlook MCP Authentication
+ * 
+ * This module provides a streamlined authentication approach for Outlook MCP,
+ * using browser-based authentication with MSAL and integrating directly with
+ * the Microsoft Graph API.
+ * 
+ * Features:
+ * - Self-contained authentication flow (no external auth server)
+ * - Browser-based user authentication
+ * - Token caching and silent refresh
+ * - Direct Microsoft Graph integration
+ */
+
+// Export all handlers and utility functions from the new auth implementation
+module.exports = {
+  // Auth tool handlers
+  authenticateHandler,
+  checkAuthStatusHandler,
+  revokeAuthenticationHandler,
+  
+  // Auth service
+  AuthService,
+  getAuthService,
+  getGraphClient: getGraphClientForMCP,
+  
+  // Tool handler for listing authenticated users
+  listAuthenticatedUsersHandler: async (params) => {
+    const result = await checkAuthStatusHandler();
+    const results = [];
+    
+    if (result?.content?.[0]?.text) {
+      const data = JSON.parse(result.content[0].text);
+      if (data.status === 'authenticated' && data.user) {
+        results.push(data.user);
       }
-    },
-    handler: authenticateHandler
+    }
+    
+    return {
+      content: [{
+        type: "text",
+        text: JSON.stringify({
+          users: results
+        })
+      }]
+    };
   },
-  {
-    name: 'check_auth_status',
-    description: 'Check authentication status',
-    parameters: {
-      type: 'object',
-      properties: {}
-    },
-    handler: checkAuthStatusHandler
-  },
-  {
-    name: 'revoke_authentication',
-    description: 'Revoke authentication and delete stored tokens',
-    parameters: {
-      type: 'object',
-      properties: {
-        userId: {
-          type: 'string',
-          description: 'User identifier (optional, defaults to "default")'
-        }
+  
+  // MCP service methods that match the old API for compatibility
+  refreshTokenHandler: async (userId) => {
+    try {
+      const authService = getAuthService();
+      await authService.initialize();
+      const token = await authService.getAccessToken(true); // Force refresh
+      
+      if (token) {
+        logger.info(`Successfully refreshed token for user ${userId || 'unknown'}`);
+        return {
+          content: [{
+            type: "text",
+            text: JSON.stringify({
+              status: 'success',
+              message: 'Token refreshed successfully',
+            })
+          }]
+        };
       }
-    },
-    handler: revokeAuthenticationHandler
+      
+      throw new Error('Failed to refresh token');
+    } catch (error) {
+      logger.error(`Error refreshing token: ${error.message}`);
+      
+      return {
+        content: [{
+          type: "text",
+          text: JSON.stringify({
+            status: 'error',
+            message: `Failed to refresh token: ${error.message}`,
+          })
+        }]
+      };
+    }
   },
-  {
-    name: 'list_authenticated_users',
-    description: 'List all authenticated users',
-    parameters: {
-      type: 'object',
-      properties: {}
-    },
-    handler: listAuthenticatedUsersHandler
+  
+  tokenInfoHandler: async (userId) => {
+    try {
+      const authService = getAuthService();
+      await authService.initialize();
+      if (await authService.isAuthenticated()) {
+        const client = await authService.getGraphClient();
+        const user = await client.api('/me').select('displayName,mail,userPrincipalName').get();
+        return {
+          email: user.mail || user.userPrincipalName,
+          displayName: user.displayName
+        };
+      }
+      return null;
+    } catch (error) {
+      logger.error(`Error getting token info: ${error.message}`);
+      return null;
+    }
   }
-];
-
-module.exports = authTools;
+}; 

@@ -1,7 +1,10 @@
 const config = require('../config');
 const logger = require('../utils/logger');
-const { GraphApiClient } = require('../utils/graph-api');
+const { folder: folderApi, email: emailApi } = require('../utils/graph-api-adapter');
 const { buildQueryParams } = require('../utils/odata-helpers');
+const { listUsers } = require('../auth/token-manager');
+const auth = require('../auth/index');
+const { normalizeParameters } = require('../utils/parameter-helpers');
 
 /**
  * List mail folders
@@ -9,37 +12,53 @@ const { buildQueryParams } = require('../utils/odata-helpers');
  * @returns {Promise<Object>} - List of folders
  */
 async function listFoldersHandler(params = {}) {
-  const userId = params.userId || 'default';
+  let userId = params.userId;
+  if (!userId) {
+    const users = await listUsers();
+    if (users.length === 0) {
+      return {
+        content: [{
+          type: "text",
+          text: JSON.stringify({
+            status: 'error',
+            message: 'No authenticated users found. Please authenticate first.'
+          })
+        }]
+      };
+    }
+    userId = users.length === 1 ? users[0] : params.userId;
+    if (!userId) {
+      return {
+        content: [{
+          type: "text",
+          text: JSON.stringify({
+            status: 'error',
+            message: 'Multiple users found. Please specify userId parameter.'
+          })
+        }]
+      };
+    }
+  }
   const parentFolderId = params.parentFolderId;
   
   try {
     logger.info(`Listing mail folders for user ${userId}`);
     
-    const graphClient = new GraphApiClient(userId);
-    
-    // Determine the endpoint based on whether a parent folder is specified
-    let endpoint;
-    if (parentFolderId) {
-      endpoint = `/me/mailFolders/${parentFolderId}/childFolders`;
-    } else {
-      endpoint = '/me/mailFolders';
-    }
-    
-    // Build query parameters
-    const queryParams = buildQueryParams({
-      top: params.limit || 100,
-      select: ['id', 'displayName', 'parentFolderId', 'childFolderCount', 'totalItemCount', 'unreadItemCount', 'wellKnownName'],
-      filter: params.filter,
-      orderBy: params.orderBy || { displayName: 'asc' }
+    // Get folders using folderApi to ensure proper authentication handling
+    const response = await folderApi.listFolders(userId, {
+      parentFolderId: parentFolderId,
+      top: params.limit || 100
     });
-    
-    // Get folders
-    const response = await graphClient.get(endpoint, queryParams);
     
     if (!response || !response.value) {
       return {
-        status: 'error',
-        message: 'Failed to retrieve folders'
+        content: [{
+          type: "text",
+          text: JSON.stringify({
+            status: 'error',
+            message: 'Failed to retrieve folders'
+          })
+        }]
       };
     }
     
@@ -49,22 +68,31 @@ async function listFoldersHandler(params = {}) {
       parentFolderId: folder.parentFolderId,
       childFolderCount: folder.childFolderCount,
       itemCount: folder.totalItemCount,
-      unreadItemCount: folder.unreadItemCount,
-      wellKnownName: folder.wellKnownName || null
+      unreadItemCount: folder.unreadItemCount
     }));
     
     return {
-      status: 'success',
-      count: folders.length,
-      parentFolderId: parentFolderId || 'root',
-      folders
+      content: [{
+        type: "text",
+        text: JSON.stringify({
+          status: 'success',
+          count: folders.length,
+          parentFolderId: parentFolderId || 'root',
+          folders
+        })
+      }]
     };
   } catch (error) {
     logger.error(`Error listing folders: ${error.message}`);
     
     return {
-      status: 'error',
-      message: `Failed to list folders: ${error.message}`
+      content: [{
+        type: "text",
+        text: JSON.stringify({
+          status: 'error',
+          message: `Failed to list folders: ${error.message}`
+        })
+      }]
     };
   }
 }
@@ -75,61 +103,105 @@ async function listFoldersHandler(params = {}) {
  * @returns {Promise<Object>} - Folder info
  */
 async function getFolderHandler(params = {}) {
-  const userId = params.userId || 'default';
+  let userId = params.userId;
+  if (!userId) {
+    const users = await listUsers();
+    if (users.length === 0) {
+      return {
+        content: [{
+          type: "text",
+          text: JSON.stringify({
+            status: 'error',
+            message: 'No authenticated users found. Please authenticate first.'
+          })
+        }]
+      };
+    }
+    userId = users.length === 1 ? users[0] : params.userId;
+    if (!userId) {
+      return {
+        content: [{
+          type: "text",
+          text: JSON.stringify({
+            status: 'error',
+            message: 'Multiple users found. Please specify userId parameter.'
+          })
+        }]
+      };
+    }
+  }
   const folderId = params.folderId;
   
   if (!folderId) {
     return {
-      status: 'error',
-      message: 'Folder ID is required'
+      content: [{
+        type: "text",
+        text: JSON.stringify({
+          status: 'error',
+          message: 'Folder ID is required'
+        })
+      }]
     };
   }
   
   try {
     logger.info(`Getting folder ${folderId} for user ${userId}`);
     
-    const graphClient = new GraphApiClient(userId);
+    // Normalize well-known folder IDs if needed
+    const normalizedFolderId = ['inbox', 'drafts', 'sentitems', 'deleteditems'].includes(folderId.toLowerCase())
+      ? folderId.toLowerCase()
+      : folderId;
     
-    // Determine the endpoint based on whether it's a well-known folder
-    let endpoint;
-    if (['inbox', 'drafts', 'sentitems', 'deleteditems'].includes(folderId.toLowerCase())) {
-      endpoint = `/me/mailFolders/${folderId.toLowerCase()}`;
-    } else {
-      endpoint = `/me/mailFolders/${folderId}`;
-    }
-    
-    // Get folder details with child folders and recent messages
-    const folder = await graphClient.get(endpoint, {
-      $expand: 'childFolders,messages($top=5;$orderby=receivedDateTime desc;$select=id,subject,from,receivedDateTime,isRead)'
-    });
+    // Use folderApi to get the folder details
+    const folder = await folderApi.getFolder(userId, normalizedFolderId);
     
     if (!folder) {
       return {
-        status: 'error',
-        message: `Folder not found with ID: ${folderId}`
+        content: [{
+          type: "text",
+          text: JSON.stringify({
+            status: 'error',
+            message: `Folder not found with ID: ${folderId}`
+          })
+        }]
       };
     }
     
-    // Format child folders
-    const childFolders = folder.childFolders ? folder.childFolders.map(child => ({
-      id: child.id,
-      name: child.displayName,
-      childFolderCount: child.childFolderCount,
-      itemCount: child.totalItemCount,
-      unreadItemCount: child.unreadItemCount
-    })) : [];
+    // Get child folders
+    const childFoldersResponse = await folderApi.listFolders(userId, {
+      parentFolderId: normalizedFolderId
+    });
     
-    // Format recent messages
-    const recentMessages = folder.messages ? folder.messages.map(message => ({
-      id: message.id,
-      subject: message.subject || '(No Subject)',
-      sender: message.from ? {
-        name: message.from.emailAddress.name,
-        email: message.from.emailAddress.address
-      } : null,
-      receivedDateTime: message.receivedDateTime,
-      isRead: message.isRead
-    })) : [];
+    const childFolders = childFoldersResponse?.value 
+      ? childFoldersResponse.value.map(child => ({
+          id: child.id,
+          name: child.displayName,
+          childFolderCount: child.childFolderCount,
+          itemCount: child.totalItemCount,
+          unreadItemCount: child.unreadItemCount
+        }))
+      : [];
+    
+    // Get recent messages
+    const recentMessagesResponse = await emailApi.listMessages(userId, {
+      folderId: normalizedFolderId,
+      top: 5,
+      orderBy: { receivedDateTime: 'desc' },
+      select: ['id', 'subject', 'from', 'receivedDateTime', 'isRead']
+    });
+    
+    const recentMessages = recentMessagesResponse?.value
+      ? recentMessagesResponse.value.map(message => ({
+          id: message.id,
+          subject: message.subject || '(No Subject)',
+          sender: message.from ? {
+            name: message.from.emailAddress.name,
+            email: message.from.emailAddress.address
+          } : null,
+          receivedDateTime: message.receivedDateTime,
+          isRead: message.isRead
+        }))
+      : [];
     
     // Build folder info response
     const folderInfo = {
@@ -139,21 +211,30 @@ async function getFolderHandler(params = {}) {
       childFolderCount: folder.childFolderCount,
       itemCount: folder.totalItemCount,
       unreadItemCount: folder.unreadItemCount,
-      wellKnownName: folder.wellKnownName || null,
       childFolders,
       recentMessages
     };
     
     return {
-      status: 'success',
-      folder: folderInfo
+      content: [{
+        type: "text",
+        text: JSON.stringify({
+          status: 'success',
+          folder: folderInfo
+        })
+      }]
     };
   } catch (error) {
     logger.error(`Error getting folder: ${error.message}`);
     
     return {
-      status: 'error',
-      message: `Failed to get folder: ${error.message}`
+      content: [{
+        type: "text",
+        text: JSON.stringify({
+          status: 'error',
+          message: `Failed to get folder: ${error.message}`
+        })
+      }]
     };
   }
 }

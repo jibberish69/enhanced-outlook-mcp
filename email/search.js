@@ -1,6 +1,8 @@
 const config = require('../config');
 const logger = require('../utils/logger');
-const { GraphApiClient } = require('../utils/graph-api');
+const { email: emailApi, folder: folderApi } = require('../utils/graph-api-adapter');
+const { listUsers } = require('../auth/token-manager');
+const auth = require('../auth/index');
 const { buildQueryParams } = require('../utils/odata-helpers');
 
 /**
@@ -9,42 +11,109 @@ const { buildQueryParams } = require('../utils/odata-helpers');
  * @returns {Promise<Object>} - Search results
  */
 async function searchEmailsHandler(params = {}) {
-  const userId = params.userId || 'default';
-  const query = params.query;
-  
-  if (!query) {
-    return {
-      status: 'error',
-      message: 'Search query is required'
-    };
-  }
-  
-  const limit = Math.min(
-    params.limit || config.email.maxEmailsPerRequest, 
-    config.email.maxEmailsPerRequest
-  );
-  
   try {
-    logger.info(`Searching emails for user ${userId} with query: ${query}`);
+    // Debug logging
+    logger.info(`Search emails handler started`);
     
-    const graphClient = new GraphApiClient(userId);
+    // Process parameters
+    const requestParams = params.arguments ? params.arguments : params;
+    
+    // Extract userId
+    let userId = requestParams.userId;
+    
+    if (!userId) {
+      const users = await listUsers();
+      if (users.length === 0) {
+        return {
+          content: [{
+            type: "text",
+            text: JSON.stringify({
+              status: 'error',
+              message: 'No authenticated users found. Please authenticate first.'
+            })
+          }]
+        };
+      }
+      userId = users.length === 1 ? users[0] : requestParams.userId;
+      if (!userId) {
+        return {
+          content: [{
+            type: "text",
+            text: JSON.stringify({
+              status: 'error',
+              message: 'Multiple users found. Please specify userId parameter.'
+            })
+          }]
+        };
+      }
+    }
+    
+    // Extract query
+    const query = requestParams.query || '';
+    
+    if (!query) {
+      return {
+        content: [{
+          type: "text",
+          text: JSON.stringify({
+            status: 'error',
+            message: 'Query parameter is required'
+          })
+        }]
+      };
+    }
+    
+    // Calculate limit
+    const limit = Math.min(
+      requestParams.limit || config.email.maxEmailsPerRequest,
+      config.email.maxEmailsPerRequest
+    );
+    
+    logger.info(`Searching emails for user ${userId} with query: ${query}`);
     
     // Build query parameters
     const queryParams = buildQueryParams({
-      select: params.fields || config.email.defaultFields,
+      select: requestParams.fields || config.email.defaultFields,
       top: limit,
-      search: query,
-      orderBy: params.orderBy || { receivedDateTime: 'desc' }
+      search: query
     });
     
-    // Perform email search
-    // Microsoft Graph allows searching across all folders with /me/messages endpoint
-    const endpoint = '/me/messages';
-    const emails = await graphClient.getPaginated(endpoint, queryParams, {
-      maxPages: params.maxPages || 1
-    });
+    // Use emailApi to search messages
+    const emailsResponse = await emailApi.listMessages(userId, queryParams);
+    const emails = emailsResponse.value || [];
     
-    // Group results by folder for better organization
+    // Sort results if needed
+    if (requestParams.orderBy) {
+      const sortField = Object.keys(requestParams.orderBy)[0] || 'receivedDateTime';
+      const sortDirection = requestParams.orderBy[sortField] || 'desc';
+      
+      emails.sort((a, b) => {
+        const valueA = a[sortField];
+        const valueB = b[sortField];
+        
+        // Compare based on type
+        if (valueA instanceof Date && valueB instanceof Date) {
+          return sortDirection === 'asc' 
+            ? valueA.getTime() - valueB.getTime()
+            : valueB.getTime() - valueA.getTime();
+        } else if (typeof valueA === 'string' && typeof valueB === 'string') {
+          return sortDirection === 'asc'
+            ? valueA.localeCompare(valueB)
+            : valueB.localeCompare(valueA);
+        } else {
+          return sortDirection === 'asc' ? valueA - valueB : valueB - valueA;
+        }
+      });
+    } else {
+      // Default sort by receivedDateTime desc
+      emails.sort((a, b) => {
+        const dateA = new Date(a.receivedDateTime || 0);
+        const dateB = new Date(b.receivedDateTime || 0);
+        return dateB.getTime() - dateA.getTime();
+      });
+    }
+    
+    // Group results by folder
     const folderGroups = {};
     for (const email of emails) {
       const parentFolderId = email.parentFolderId || 'unknown';
@@ -52,7 +121,7 @@ async function searchEmailsHandler(params = {}) {
       if (!folderGroups[parentFolderId]) {
         folderGroups[parentFolderId] = {
           folderId: parentFolderId,
-          folderName: 'Unknown', // We'll populate this later
+          folderName: 'Unknown',
           emails: []
         };
       }
@@ -60,24 +129,32 @@ async function searchEmailsHandler(params = {}) {
       folderGroups[parentFolderId].emails.push(formatEmailResult(email));
     }
     
-    // Fetch folder names if we have results
-    if (Object.keys(folderGroups).length > 0) {
-      await populateFolderNames(graphClient, folderGroups);
-    }
+    // Fetch folder names
+    await fetchFolderNames(userId, folderGroups);
     
     return {
-      status: 'success',
-      query,
-      totalResults: emails.length,
-      folderResults: Object.values(folderGroups),
-      hasMore: emails.length >= limit
+      content: [{
+        type: "text",
+        text: JSON.stringify({
+          status: 'success',
+          query,
+          totalResults: emails.length,
+          folderResults: Object.values(folderGroups),
+          hasMore: emails.length >= limit
+        })
+      }]
     };
   } catch (error) {
     logger.error(`Error searching emails: ${error.message}`);
     
     return {
-      status: 'error',
-      message: `Failed to search emails: ${error.message}`
+      content: [{
+        type: "text",
+        text: JSON.stringify({
+          status: 'error',
+          message: `Failed to search emails: ${error.message}`
+        })
+      }]
     };
   }
 }
@@ -112,12 +189,12 @@ function formatEmailResult(email) {
 }
 
 /**
- * Populate folder names for search results
- * @param {GraphApiClient} graphClient - Graph API client
+ * Fetch folder names for search results
+ * @param {string} userId - User ID
  * @param {Object} folderGroups - Folder groups to populate
  * @returns {Promise<void>}
  */
-async function populateFolderNames(graphClient, folderGroups) {
+async function fetchFolderNames(userId, folderGroups) {
   const folderIds = Object.keys(folderGroups).filter(id => id !== 'unknown');
   
   if (folderIds.length === 0) {
@@ -125,54 +202,22 @@ async function populateFolderNames(graphClient, folderGroups) {
   }
   
   try {
-    // Get well-known folder names first
-    const wellKnownFolders = await graphClient.get('/me/mailFolders', {
-      $select: 'id,displayName',
-      $filter: "wellKnownName ne null"
-    });
-    
-    // Map well-known folders
-    if (wellKnownFolders && wellKnownFolders.value) {
-      for (const folder of wellKnownFolders.value) {
-        if (folderGroups[folder.id]) {
-          folderGroups[folder.id].folderName = folder.displayName;
+    // Get folder information using folderApi
+    for (const folderId of folderIds) {
+      try {
+        const folderInfo = await folderApi.getFolder(userId, folderId);
+        if (folderInfo && folderInfo.displayName) {
+          folderGroups[folderId].folderName = folderInfo.displayName;
         }
-      }
-    }
-    
-    // Get names for remaining folders
-    const remainingFolderIds = folderIds.filter(id => 
-      folderGroups[id].folderName === 'Unknown'
-    );
-    
-    // Batch remaining folders in groups of 10 to avoid long URLs
-    const batchSize = 10;
-    for (let i = 0; i < remainingFolderIds.length; i += batchSize) {
-      const batch = remainingFolderIds.slice(i, i + batchSize);
-      
-      // Build filter to get multiple folders by ID
-      const filterClauses = batch.map(id => `id eq '${id}'`);
-      const filter = filterClauses.join(' or ');
-      
-      const folderBatch = await graphClient.get('/me/mailFolders', {
-        $select: 'id,displayName',
-        $filter: filter
-      });
-      
-      if (folderBatch && folderBatch.value) {
-        for (const folder of folderBatch.value) {
-          if (folderGroups[folder.id]) {
-            folderGroups[folder.id].folderName = folder.displayName;
-          }
-        }
+      } catch (folderError) {
+        logger.warn(`Could not get info for folder ${folderId}: ${folderError.message}`);
       }
     }
   } catch (error) {
-    logger.warn(`Error populating folder names: ${error.message}`);
-    // We'll just continue with Unknown for folder names that couldn't be populated
+    logger.warn(`Error fetching folder names: ${error.message}`);
   }
 }
 
 module.exports = {
   searchEmailsHandler
-};
+}; 

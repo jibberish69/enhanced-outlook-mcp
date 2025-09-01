@@ -1,7 +1,49 @@
 const config = require('../config');
 const logger = require('../utils/logger');
-const { GraphApiClient } = require('../utils/graph-api');
+const { createGraphClient, calendar: calendarApi } = require('../utils/graph-api-adapter');
+const { listUsers } = require('../auth/token-manager');
 const { buildQueryParams } = require('../utils/odata-helpers');
+const { normalizeParameters } = require('../utils/parameter-helpers');
+const auth = require('../auth/index');
+
+/**
+ * Look up calendar ID by name
+ * @param {Object} graphClient - Initialized Graph client
+ * @param {string} calendarNameOrId - Calendar name or ID
+ * @returns {Promise<string>} - Resolved calendar ID
+ */
+async function resolveCalendarId(graphClient, calendarNameOrId) {
+  // Basic logging
+  logger.info(`Resolving calendar ID from: ${calendarNameOrId}`);
+  
+  // If it's 'primary' or looks like a valid ID, use it directly
+  if (calendarNameOrId === 'primary' || /^[A-Za-z0-9\-_]{10,}$/.test(calendarNameOrId)) {
+    return calendarNameOrId;
+  }
+  
+  // Otherwise, treat it as a name and try to find the matching calendar
+  try {
+    // Update to use Graph client API correctly - use api() method
+    const response = await graphClient.api('/me/calendars').get();
+    
+    if (!response || !response.value) {
+      throw new Error('Failed to retrieve calendars');
+    }
+    
+    const calendar = response.value.find(cal => 
+      cal.name.toLowerCase() === calendarNameOrId.toLowerCase()
+    );
+    
+    if (!calendar) {
+      throw new Error(`Calendar not found with name: ${calendarNameOrId}`);
+    }
+    
+    logger.info(`Resolved calendar name "${calendarNameOrId}" to ID: ${calendar.id}`);
+    return calendar.id;
+  } catch (error) {
+    throw new Error(`Failed to resolve calendar name: ${error.message}`);
+  }
+}
 
 /**
  * List calendar events
@@ -9,12 +51,145 @@ const { buildQueryParams } = require('../utils/odata-helpers');
  * @returns {Promise<Object>} - List of events
  */
 async function listEventsHandler(params = {}) {
-  const userId = params.userId || 'default';
-  const calendarId = params.calendarId || 'primary';
+  // Super detailed debugging for Claude Desktop
+  logger.info(`LIST CALENDAR EVENTS HANDLER START ---------------------------`);
+  logger.info(`Raw params: ${JSON.stringify(params)}`);
   
-  // Get date range (default to current month)
-  let startDateTime = params.startDateTime;
-  let endDateTime = params.endDateTime;
+  // CRITICAL FIX FOR CLAUDE DESKTOP:
+  // Check if this is a direct JSON-RPC request with the tool call format
+  if (global.__last_message?.method === 'tools/call' && 
+      global.__last_message?.params?.name === 'list_events' &&
+      global.__last_message?.params?.arguments) {
+    
+    const directArgs = global.__last_message.params.arguments;
+    logger.info(`Found direct JSON-RPC arguments: ${JSON.stringify(directArgs)}`);
+    
+    // Use the arguments directly from the JSON-RPC request
+    params = directArgs;
+    logger.info(`Using direct JSON-RPC arguments for list_events`);
+  }
+  
+  // Check for raw message in params
+  const rawMessage = params.__raw_message;
+  if (rawMessage) {
+    logger.info(`Found raw message in params: ${JSON.stringify(rawMessage)}`);
+  }
+  
+  // Try all possible sources of parameters
+  let requestParams = {};
+  
+  // Order of preference for parameter sources:
+  // 1. Direct params
+  // 2. params.arguments
+  // 3. Raw message params.arguments
+  // 4. params.contextData (Claude Desktop might use this)
+  // 5. Global last message
+  
+  if (Object.keys(params).length > 1 || (params.calendarId || params.userId)) {
+    // Use direct params
+    requestParams = params;
+    logger.info(`Using direct params`);
+  } else if (params.arguments) {
+    // Use params.arguments
+    requestParams = typeof params.arguments === 'object' ? params.arguments : params;
+    logger.info(`Using params.arguments`);
+    
+    // Check if arguments is a string containing JSON
+    if (typeof params.arguments === 'string') {
+      try {
+        const parsedArgs = JSON.parse(params.arguments);
+        if (parsedArgs && typeof parsedArgs === 'object') {
+          requestParams = parsedArgs;
+          logger.info(`Parsed string arguments into object: ${JSON.stringify(parsedArgs)}`);
+        }
+      } catch (e) {
+        logger.info(`Arguments string is not valid JSON: ${params.arguments}`);
+      }
+    }
+  } else if (rawMessage?.params?.arguments) {
+    // Use raw message params
+    requestParams = rawMessage.params.arguments;
+    logger.info(`Using raw message params`);
+  } else if (params.contextData) {
+    // Try to use contextData (sometimes used by Claude Desktop)
+    requestParams = params.contextData;
+    logger.info(`Using params.contextData: ${JSON.stringify(params.contextData)}`);
+  } else if (global.__last_message?.params?.arguments) {
+    // Use global last message
+    requestParams = global.__last_message.params.arguments;
+    logger.info(`Using global last message params`);
+  } else {
+    // Last resort - use defaults
+    requestParams = params;
+    logger.info(`Using default params`);
+  }
+  
+  logger.info(`Request params extracted: ${JSON.stringify(requestParams)}`);
+  
+  // Normalize parameters
+  const normalizedParams = normalizeParameters(requestParams);
+  let userId = normalizedParams.userId;
+  
+  if (!userId) {
+    // Check authentication status with the unified auth FIRST
+    try {
+      const authStatusResult = await auth.checkAuthStatusHandler();
+      const authStatusData = JSON.parse(authStatusResult.content[0].text);
+      
+      if (authStatusData.status === 'authenticated' && authStatusData.user?.email) {
+        userId = authStatusData.user.email;
+        logger.info(`Using authenticated user ID from session: ${userId}`);
+      } else {
+        // Fall back to old method
+        const users = await listUsers();
+        if (users.length === 0) {
+          return {
+            content: [{
+              type: "text",
+              text: JSON.stringify({
+                status: 'error',
+                message: 'No authenticated users found. Please authenticate first.'
+              })
+            }]
+          };
+        }
+        userId = users.length === 1 ? users[0] : normalizedParams.userId;
+      }
+    } catch (authError) {
+      logger.error(`Error checking auth status: ${authError.message}`);
+      // Fall back to old method
+      const users = await listUsers();
+      if (users.length === 0) {
+        return {
+          content: [{
+            type: "text",
+            text: JSON.stringify({
+              status: 'error',
+              message: 'No authenticated users found. Please authenticate first.'
+            })
+          }]
+        };
+      }
+      userId = users.length === 1 ? users[0] : normalizedParams.userId;
+    }
+    
+    if (!userId) {
+      return {
+        content: [{
+          type: "text",
+          text: JSON.stringify({
+            status: 'error',
+            message: 'Multiple users found. Please specify userId parameter.'
+          })
+        }]
+      };
+    }
+  }
+  
+  // Use normalized parameters
+  const providedCalendarId = normalizedParams.calendarId || 'primary';
+  let startDateTime = normalizedParams.startDateTime;
+  let endDateTime = normalizedParams.endDateTime;
   
   if (!startDateTime) {
     const now = new Date();
@@ -29,54 +204,78 @@ async function listEventsHandler(params = {}) {
   }
   
   const limit = Math.min(
-    params.limit || config.calendar.maxEventsPerRequest, 
+    normalizedParams.limit || config.calendar.maxEventsPerRequest, 
     config.calendar.maxEventsPerRequest
   );
   
   try {
     logger.info(`Listing calendar events for user ${userId} from ${startDateTime} to ${endDateTime}`);
     
-    const graphClient = new GraphApiClient(userId);
+    // Get the Graph client
+    const graphClient = await auth.getGraphClient(userId);
     
-    // Determine the endpoint based on calendar ID
-    let endpoint;
-    if (calendarId === 'primary') {
-      endpoint = '/me/calendar/calendarView';
-    } else {
-      endpoint = `/me/calendars/${calendarId}/calendarView`;
+    // Resolve calendar ID if it's a name
+    // This functionality allows users to specify a calendar by name instead of ID
+    let resolvedCalendarId;
+    try {
+      resolvedCalendarId = await resolveCalendarId(graphClient, providedCalendarId);
+      logger.info(`Using resolved calendar ID: ${resolvedCalendarId}`);
+    } catch (error) {
+      logger.warn(`Failed to resolve calendar ID by name: ${error.message}`);
+      resolvedCalendarId = providedCalendarId;
     }
     
-    // Build query parameters
-    const queryParams = buildQueryParams({
-      select: params.fields || config.calendar.defaultFields,
+    // CRITICAL CHANGE: Use calendarApi instead of directly creating a graph client
+    // First get all events using the API (this correctly uses auth.getGraphClient)
+    const apiOptions = {
+      calendarId: resolvedCalendarId === 'primary' ? undefined : resolvedCalendarId,
       top: limit,
-      orderBy: { start: 'asc' },
-      filter: params.filter
+      filter: normalizedParams.filter,
+      orderBy: 'start/dateTime asc'
+    };
+    
+    // First get the calendar events - this will correctly use the authentication token
+    const eventsResponse = await calendarApi.listEvents(userId, apiOptions);
+    
+    // Filter events by date range since the calendarView endpoint is not used in the API
+    const filteredEvents = eventsResponse.value.filter(event => {
+      const eventStart = new Date(event.start.dateTime + 'Z');
+      const eventEnd = new Date(event.end.dateTime + 'Z');
+      const rangeStart = new Date(startDateTime);
+      const rangeEnd = new Date(endDateTime);
+      
+      return (eventStart >= rangeStart && eventStart <= rangeEnd) || 
+             (eventEnd >= rangeStart && eventEnd <= rangeEnd) ||
+             (eventStart <= rangeStart && eventEnd >= rangeEnd);
     });
     
-    // Add start and end time parameters
-    queryParams.startDateTime = startDateTime;
-    queryParams.endDateTime = endDateTime;
-    
-    // Get events
-    const events = await graphClient.getPaginated(endpoint, queryParams, {
-      maxPages: params.maxPages || 1
-    });
+    // Apply limit after filtering
+    const limitedEvents = filteredEvents.slice(0, limit);
     
     return {
-      status: 'success',
-      startDateTime,
-      endDateTime,
-      calendarId,
-      count: events.length,
-      events: events.map(formatEventResponse)
+      content: [{
+        type: "text",
+        text: JSON.stringify({
+          status: 'success',
+          startDateTime,
+          endDateTime,
+          calendarId: providedCalendarId,
+          count: limitedEvents.length,
+          events: limitedEvents.map(formatEventResponse)
+        })
+      }]
     };
   } catch (error) {
     logger.error(`Error listing calendar events: ${error.message}`);
     
     return {
-      status: 'error',
-      message: `Failed to list calendar events: ${error.message}`
+      content: [{
+        type: "text",
+        text: JSON.stringify({
+          status: 'error',
+          message: `Failed to list calendar events: ${error.message}`
+        })
+      }]
     };
   }
 }
@@ -87,41 +286,151 @@ async function listEventsHandler(params = {}) {
  * @returns {Promise<Object>} - Event details
  */
 async function getEventHandler(params = {}) {
-  const userId = params.userId || 'default';
-  const eventId = params.eventId;
+  // Add similar param processing as listEventsHandler
+  logger.info(`GET CALENDAR EVENT HANDLER START ---------------------------`);
+  logger.info(`Raw params: ${JSON.stringify(params)}`);
+  
+  // Process params for Claude Desktop
+  let requestParams = {};
+  if (global.__last_message?.method === 'tools/call' && 
+      global.__last_message?.params?.name === 'get_event' &&
+      global.__last_message?.params?.arguments) {
+    requestParams = global.__last_message.params.arguments;
+    logger.info(`Using direct JSON-RPC arguments for get_event`);
+  } else if (params.arguments) {
+    requestParams = typeof params.arguments === 'object' ? params.arguments : params;
+  } else {
+    requestParams = params;
+  }
+  
+  // Normalize parameters
+  const normalizedParams = normalizeParameters(requestParams);
+  let userId = normalizedParams.userId;
+  
+  if (!userId) {
+    // Check authentication status with the unified auth
+    try {
+      const authStatusResult = await auth.checkAuthStatusHandler();
+      const authStatusData = JSON.parse(authStatusResult.content[0].text);
+      
+      if (authStatusData.status === 'authenticated' && authStatusData.user?.email) {
+        userId = authStatusData.user.email;
+        logger.info(`Using authenticated user ID from session: ${userId}`);
+      } else {
+        // Fall back to old method
+        const users = await listUsers();
+        if (users.length === 0) {
+          return {
+            content: [{
+              type: "text",
+              text: JSON.stringify({
+                status: 'error',
+                message: 'No authenticated users found. Please authenticate first.'
+              })
+            }]
+          };
+        }
+        userId = users.length === 1 ? users[0] : normalizedParams.userId;
+      }
+    } catch (authError) {
+      logger.error(`Error checking auth status: ${authError.message}`);
+      // Fall back to old method
+      const users = await listUsers();
+      if (users.length === 0) {
+        return {
+          content: [{
+            type: "text",
+            text: JSON.stringify({
+              status: 'error',
+              message: 'No authenticated users found. Please authenticate first.'
+            })
+          }]
+        };
+      }
+      userId = users.length === 1 ? users[0] : normalizedParams.userId;
+    }
+    
+    if (!userId) {
+      return {
+        content: [{
+          type: "text",
+          text: JSON.stringify({
+            status: 'error',
+            message: 'Multiple users found. Please specify userId parameter.'
+          })
+        }]
+      };
+    }
+  }
+  
+  const eventId = normalizedParams.eventId;
+  const calendarId = normalizedParams.calendarId || 'primary';
   
   if (!eventId) {
     return {
-      status: 'error',
-      message: 'Event ID is required'
+      content: [{
+        type: "text",
+        text: JSON.stringify({
+          status: 'error',
+          message: 'Event ID is required'
+        })
+      }]
     };
   }
   
   try {
     logger.info(`Getting calendar event ${eventId} for user ${userId}`);
     
-    const graphClient = new GraphApiClient(userId);
+    // Get the Graph client for calendar name resolution if needed
+    const graphClient = await auth.getGraphClient(userId);
     
-    // Get the event
-    const event = await graphClient.get(`/me/events/${eventId}`);
+    // Resolve calendar ID if it's a name
+    // This functionality allows users to specify a calendar by name instead of ID
+    let resolvedCalendarId;
+    try {
+      resolvedCalendarId = await resolveCalendarId(graphClient, calendarId);
+      logger.info(`Using resolved calendar ID: ${resolvedCalendarId}`);
+    } catch (error) {
+      logger.warn(`Failed to resolve calendar ID by name: ${error.message}`);
+      resolvedCalendarId = calendarId;
+    }
+    
+    // CRITICAL CHANGE: Use calendarApi instead of directly creating a graph client
+    // This will correctly use the cached auth token
+    const event = await calendarApi.getEvent(userId, eventId, resolvedCalendarId);
     
     if (!event) {
       return {
-        status: 'error',
-        message: `Event not found with ID: ${eventId}`
+        content: [{
+          type: "text",
+          text: JSON.stringify({
+            status: 'error',
+            message: `Event not found with ID: ${eventId}`
+          })
+        }]
       };
     }
     
     return {
-      status: 'success',
-      event: formatEventResponse(event)
+      content: [{
+        type: "text",
+        text: JSON.stringify({
+          status: 'success',
+          event: formatEventResponse(event)
+        })
+      }]
     };
   } catch (error) {
     logger.error(`Error getting calendar event: ${error.message}`);
     
     return {
-      status: 'error',
-      message: `Failed to get calendar event: ${error.message}`
+      content: [{
+        type: "text",
+        text: JSON.stringify({
+          status: 'error',
+          message: `Failed to get calendar event: ${error.message}`
+        })
+      }]
     };
   }
 }
@@ -132,20 +441,101 @@ async function getEventHandler(params = {}) {
  * @returns {Promise<Object>} - List of calendars
  */
 async function listCalendarsHandler(params = {}) {
-  const userId = params.userId || 'default';
+  // Add similar param processing as listEventsHandler
+  logger.info(`LIST CALENDARS HANDLER START ---------------------------`);
+  logger.info(`Raw params: ${JSON.stringify(params)}`);
+  
+  // Process params for Claude Desktop
+  let requestParams = {};
+  if (global.__last_message?.method === 'tools/call' && 
+      global.__last_message?.params?.name === 'list_calendars' &&
+      global.__last_message?.params?.arguments) {
+    requestParams = global.__last_message.params.arguments;
+    logger.info(`Using direct JSON-RPC arguments for list_calendars`);
+  } else if (params.arguments) {
+    requestParams = typeof params.arguments === 'object' ? params.arguments : params;
+  } else {
+    requestParams = params;
+  }
+  
+  // Normalize parameters
+  const normalizedParams = normalizeParameters(requestParams);
+  let userId = normalizedParams.userId;
+  
+  if (!userId) {
+    // Check authentication status with the unified auth
+    try {
+      const authStatusResult = await auth.checkAuthStatusHandler();
+      const authStatusData = JSON.parse(authStatusResult.content[0].text);
+      
+      if (authStatusData.status === 'authenticated' && authStatusData.user?.email) {
+        userId = authStatusData.user.email;
+        logger.info(`Using authenticated user ID from session: ${userId}`);
+      } else {
+        // Fall back to old method
+        const users = await listUsers();
+        if (users.length === 0) {
+          return {
+            content: [{
+              type: "text",
+              text: JSON.stringify({
+                status: 'error',
+                message: 'No authenticated users found. Please authenticate first.'
+              })
+            }]
+          };
+        }
+        userId = users.length === 1 ? users[0] : normalizedParams.userId;
+      }
+    } catch (authError) {
+      logger.error(`Error checking auth status: ${authError.message}`);
+      // Fall back to old method
+      const users = await listUsers();
+      if (users.length === 0) {
+        return {
+          content: [{
+            type: "text",
+            text: JSON.stringify({
+              status: 'error',
+              message: 'No authenticated users found. Please authenticate first.'
+            })
+          }]
+        };
+      }
+      userId = users.length === 1 ? users[0] : normalizedParams.userId;
+    }
+    
+    if (!userId) {
+      return {
+        content: [{
+          type: "text",
+          text: JSON.stringify({
+            status: 'error',
+            message: 'Multiple users found. Please specify userId parameter.'
+          })
+        }]
+      };
+    }
+  }
   
   try {
     logger.info(`Listing calendars for user ${userId}`);
     
-    const graphClient = new GraphApiClient(userId);
+    // CRITICAL CHANGE: Use auth.getGraphClient directly instead of createGraphClient
+    const graphClient = await auth.getGraphClient(userId);
     
-    // Get all calendars
-    const response = await graphClient.get('/me/calendars');
+    // Get all calendars - we need to use the base client since there's no dedicated API method
+    const response = await graphClient.api('/me/calendars').get();
     
     if (!response || !response.value) {
       return {
-        status: 'error',
-        message: 'Failed to retrieve calendars'
+        content: [{
+          type: "text",
+          text: JSON.stringify({
+            status: 'error',
+            message: 'Failed to retrieve calendars'
+          })
+        }]
       };
     }
     
@@ -165,16 +555,26 @@ async function listCalendarsHandler(params = {}) {
     }));
     
     return {
-      status: 'success',
-      count: calendars.length,
-      calendars
+      content: [{
+        type: "text",
+        text: JSON.stringify({
+          status: 'success',
+          count: calendars.length,
+          calendars
+        })
+      }]
     };
   } catch (error) {
     logger.error(`Error listing calendars: ${error.message}`);
     
     return {
-      status: 'error',
-      message: `Failed to list calendars: ${error.message}`
+      content: [{
+        type: "text",
+        text: JSON.stringify({
+          status: 'error',
+          message: `Failed to list calendars: ${error.message}`
+        })
+      }]
     };
   }
 }
