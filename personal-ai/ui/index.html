@@ -1,0 +1,248 @@
+<!doctype html>
+<html lang="en">
+  <head>
+    <meta charset="utf-8" />
+    <meta name="viewport" content="width=device-width,initial-scale=1" />
+    <meta name="referrer" content="no-referrer" />
+    <title>Personal AI · Local review</title>
+    <link rel="icon" href="data:," />
+    <link rel="stylesheet" href="/view.css" />
+    <script type="module" src="/view.mjs"></script>
+  </head>
+  <body>
+    <a href="#main" class="skip">Skip to review</a>
+    <header class="bar">
+      <div class="wrap top">
+        <div class="identity">
+          <svg
+            width="38"
+            height="38"
+            viewBox="0 0 40 40"
+            fill="none"
+            aria-hidden="true"
+          >
+            <rect width="40" height="40" rx="12" fill="currentColor" />
+            <path
+              d="M11 10h14l5 5v14a2 2 0 0 1-2 2H12a2 2 0 0 1-2-2V11a1 1 0 0 1 1-1ZM24 10v6h6M15 21l4 4 7-7"
+              stroke="white"
+              stroke-width="2"
+              stroke-linecap="round"
+              stroke-linejoin="round"
+            />
+          </svg>
+          <div>
+            <strong id="brand">Personal AI</strong
+            ><span id="area">Local review</span>
+          </div>
+        </div>
+        <div id="session" class="row" hidden>
+          <span id="connection"><i></i><span id="host"></span></span>
+          <button class="secondary" id="close" type="button">
+            Close review
+          </button>
+        </div>
+      </div>
+    </header>
+    <main class="wrap" id="main">
+      <div id="offline" class="surface">
+        <h1 id="offline-heading" tabindex="-1">Opening your review…</h1>
+        <p id="offline-detail">
+          Open the private link in a browser on the computer running your AI
+          app.
+        </p>
+        <noscript>This local page requires JavaScript.</noscript>
+      </div>
+      <div role="alert" id="error" hidden></div>
+      <div id="page" hidden>
+        <div class="progress">
+          <ol aria-label="Review steps">
+            <li aria-current="step">Prepare</li>
+            <li>Share</li>
+            <li>Review</li>
+          </ol>
+          <span class="clock" id="timer"></span>
+        </div>
+        <section id="prepare" aria-labelledby="prepare-heading">
+          <h1 id="prepare-heading" tabindex="-1">Choose what to share</h1>
+          <p class="lead" id="privacy"></p>
+          <fieldset>
+            <legend>Choose a task</legend>
+            <div id="tasks"></div>
+          </fieldset>
+          <div class="surface split">
+            <div class="pane">
+              <div class="row apart">
+                <label class="title" id="source-label" for="source"
+                  >Your notes</label
+                >
+                <button class="plain" id="example" type="button">
+                  Try an example
+                </button>
+              </div>
+              <div id="scenario" class="row" hidden>
+                <label for="choice">Practice scenario</label>
+                <select id="choice">
+                  <option value="0">Example 1</option>
+                  <option value="1">Example 2</option>
+                </select>
+              </div>
+              <textarea
+                id="source"
+                rows="8"
+                maxlength="12000"
+                spellcheck="false"
+                autocomplete="off"
+                aria-describedby="hint"
+              ></textarea>
+              <div id="editor-row" class="row apart">
+                <button class="secondary" type="button" id="private">
+                  Mark selection private
+                </button>
+                <span class="small" id="counter">0 / 12,000</span>
+              </div>
+              <p id="hint" class="small">
+                Select text to hide it, or wrap it in [PRIVATE] and [/PRIVATE].
+                Check for sensitive details yourself.
+              </p>
+            </div>
+            <div class="pane tint">
+              <div class="row apart">
+                <h2>What your AI will see</h2>
+                <span class="tag" id="hidden-count">Preview</span>
+              </div>
+              <div
+                id="preview"
+                class="paper empty"
+                tabindex="0"
+                role="region"
+                aria-label="Text preview"
+              ></div>
+              <label class="consent"
+                ><input id="approved" type="checkbox" autocomplete="off" /><span
+                  id="consent-text"
+                  >I approve sharing this preview for the selected task.</span
+                ></label
+              >
+              <button type="button" id="share" class="primary" disabled>
+                Share preview
+              </button>
+            </div>
+          </div>
+          <p class="fine">
+            <span id="original">Sharing clears your original notes.</span> Your
+            AI app can read the approved preview and task instructions using the
+            request ID. Its limits, charges and retention terms apply. This
+            connector has no tool for browsing files.
+          </p>
+        </section>
+        <section id="pending" aria-labelledby="pending-heading" hidden>
+          <h1 id="pending-heading" tabindex="-1">Return to your AI app</h1>
+          <p class="lead" id="handoff"></p>
+          <div class="surface split">
+            <div class="pane">
+              <h2>Copy the handoff</h2>
+              <p>
+                It contains the request ID and instructions. Your AI app reads
+                the approved text in a separate step.
+              </p>
+              <button type="button" class="primary" id="copy-prompt">
+                Copy prompt
+              </button>
+              <details>
+                <summary>Show prompt</summary>
+                <div
+                  class="paper"
+                  tabindex="0"
+                  role="region"
+                  aria-label="Handoff prompt"
+                  id="prompt"
+                ></div>
+              </details>
+            </div>
+            <div class="pane tint">
+              <h2 id="pending-task"></h2>
+              <p role="status" id="activity"></p>
+              <details>
+                <summary>Approved text</summary>
+                <div
+                  class="paper"
+                  tabindex="0"
+                  role="region"
+                  aria-label="Approved text"
+                  id="pending-source"
+                ></div>
+              </details>
+              <div class="row">
+                <button type="button" class="secondary" id="refresh">
+                  Check for draft</button
+                ><button type="button" class="plain danger" id="cancel">
+                  Cancel request
+                </button>
+              </div>
+            </div>
+          </div>
+        </section>
+        <section id="returned" aria-labelledby="returned-heading" hidden>
+          <h1 id="returned-heading" tabindex="-1">Review your draft</h1>
+          <p class="lead" id="guidance"></p>
+          <div class="surface split">
+            <div class="pane tint">
+              <span id="review-task" class="tag"></span>
+              <h2>Approved text</h2>
+              <div
+                id="returned-source"
+                role="region"
+                aria-label="Approved text"
+                class="paper"
+                tabindex="0"
+              ></div>
+              <p class="small">
+                Your edits stay in this tab and are lost on reload. Copy or save
+                them before the timer runs out.
+              </p>
+            </div>
+            <div class="pane">
+              <label class="title" for="draft">Edit the response</label>
+              <textarea
+                id="draft"
+                rows="11"
+                maxlength="16000"
+                spellcheck="false"
+                autocomplete="off"
+              ></textarea>
+              <label class="consent"
+                ><input id="checked" type="checkbox" autocomplete="off" />I
+                checked this draft against the source.</label
+              >
+              <div class="row">
+                <button class="primary" type="button" id="copy-draft" disabled>
+                  Copy draft
+                </button>
+                <button class="secondary" type="button" id="download" disabled>
+                  Save text file
+                </button>
+              </div>
+              <button class="plain danger" type="button" id="discard">
+                Discard and start over
+              </button>
+            </div>
+          </div>
+        </section>
+        <footer><span>Personal AI</span><span id="lifetime"></span></footer>
+      </div>
+      <p class="notice" id="notice" role="status"></p>
+    </main>
+    <dialog
+      id="confirm"
+      aria-labelledby="confirm-title"
+      aria-describedby="confirm-text"
+    >
+      <h2 id="confirm-title"></h2>
+      <p id="confirm-text"></p>
+      <form method="dialog" class="row">
+        <button class="secondary" value="keep" autofocus>Go back</button
+        ><button class="primary" id="confirm-yes" value="yes">Confirm</button>
+      </form>
+    </dialog>
+  </body>
+</html>

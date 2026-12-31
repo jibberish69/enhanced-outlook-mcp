@@ -2,6 +2,14 @@
 
 This is an enhanced, modular implementation of the Outlook MCP (Model Context Protocol) server that connects Claude with Microsoft Outlook through the Microsoft Graph API. This server provides a robust set of tools for email, calendar, folder management, and rule creation.
 
+## Use your own AI app
+
+**Optional desktop preview** · Draft a reply or a meeting agenda from notes you choose, then edit the wording before using it.
+
+Choose the notes to share, check the preview and review the returned draft. Sign in through a compatible desktop AI app. It has no mailbox permissions. The existing Outlook tools keep their own access. Provider limits, charges and data policies apply.
+
+[Set up Personal AI with MCP](personal-ai/README.md) · [Try a sample](personal-ai/README.md#try-the-first-task)
+
 ## Features
 
 - **Complete Authentication System**: OAuth 2.0 authentication with Microsoft Graph API with token refresh and multiple user support

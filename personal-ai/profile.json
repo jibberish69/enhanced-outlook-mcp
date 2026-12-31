@@ -1,0 +1,26 @@
+{
+  "id": "outlook_review",
+  "name": "Enhanced Outlook MCP",
+  "area": "Writing desk",
+  "accent": "cobalt",
+  "privacy": "Use non-sensitive notes. Leave out addresses, private messages, attendees, attachments, access tokens and calendar links.",
+  "review": "Review recipients, commitments and dates separately. This helper cannot send mail or create a calendar event.",
+  "tasks": [
+    {
+      "id": "reply",
+      "title": "Draft a reply",
+      "description": "Turn a few points into a message you can edit.",
+      "label": "Points to cover",
+      "example": "Thank the organizer for the update. Ask which slide needs review. Wait for confirmation before changing it. [PRIVATE]Practice detail[/PRIVATE]",
+      "instruction": "Draft a short courteous reply based solely on the points. Flag missing details separately. Never infer recipients, send a message, read a mailbox, add links or create a commitment."
+    },
+    {
+      "id": "agenda",
+      "title": "Make a meeting agenda",
+      "description": "Group discussion topics and decisions to prepare.",
+      "label": "Meeting notes",
+      "example": "Practice meeting, 20 minutes. Review the mockup, decide which two screens need another pass, list questions.",
+      "instruction": "Propose an agenda with a total time within the supplied duration when available. Keep open decisions separate. Do not invent attendees, access calendars, schedule or send invitations."
+    }
+  ]
+}
