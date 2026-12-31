@@ -78,6 +78,9 @@ async function send(command, key = secret) {
   const response = await fetch("/review", {
     method: "POST",
     mode: "same-origin",
+    // Firefox and WebKit can send a null Origin under no-referrer.
+    // Allow the local page URL only for requests to this exact origin.
+    referrerPolicy: "same-origin",
     credentials: "omit",
     redirect: "error",
     cache: "no-store",
