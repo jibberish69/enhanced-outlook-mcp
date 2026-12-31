@@ -1,0 +1,24 @@
+{
+  "name": "personal-ai-companion",
+  "version": "1.0.0",
+  "private": true,
+  "description": "Optional, review-only assistant for a local MCP client",
+  "type": "module",
+  "engines": {
+    "node": ">=22.13"
+  },
+  "scripts": {
+    "setup": "node setup.mjs",
+    "start": "node server.mjs",
+    "bundle": "node bundle.mjs",
+    "test": "node --test checks/*.mjs"
+  },
+  "dependencies": {
+    "@modelcontextprotocol/server": "2.4.0",
+    "zod": "4.6.7"
+  },
+  "devDependencies": {
+    "@modelcontextprotocol/client": "2.4.0",
+    "fflate": "0.8.4"
+  }
+}
